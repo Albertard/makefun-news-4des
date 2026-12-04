@@ -163,6 +163,34 @@ def validate_png(data):
         raise PngError("missing IDAT chunk")
     if not seen_iend:
         raise PngError("missing IEND chunk")
+
+    # The concatenated IDAT payloads form a single zlib stream. It
+    # must decompress to exactly one filter byte plus one row of
+    # pixels per scanline: 1024 rows x (1 + 1024 x bytes_per_pixel),
+    # where bytes_per_pixel is 3 for color type 2 and 4 for type 6.
+    # A file whose IDAT payload was tampered with (even with its
+    # chunk CRCs fixed) fails here: the zlib stream either errors
+    # or yields the wrong number of bytes.
+    idat_data = b"".join(
+        payload for _offset, ctype, payload in iter_chunks(data)
+        if ctype == b"IDAT"
+    )
+    bytes_per_pixel = 3 if color_type == 2 else 4
+    expected_raw = EXPECTED_HEIGHT * (1 + EXPECTED_WIDTH * bytes_per_pixel)
+    try:
+        decompressor = zlib.decompressobj()
+        raw = decompressor.decompress(idat_data)
+        if not decompressor.eof:
+            raise PngError("IDAT zlib stream is truncated")
+        if decompressor.unused_data:
+            raise PngError("trailing bytes after IDAT zlib stream")
+    except zlib.error as exc:
+        raise PngError(f"IDAT data does not decompress: {exc}") from exc
+    if len(raw) != expected_raw:
+        raise PngError(
+            f"decompressed IDAT is {len(raw)} bytes, expected "
+            f"{expected_raw} for {EXPECTED_WIDTH}x{EXPECTED_HEIGHT}"
+        )
     return width, height
 
 
